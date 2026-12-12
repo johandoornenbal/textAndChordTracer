@@ -3,6 +3,7 @@
 #include "../Source/DocumentExport.h"
 #include "../Source/ModelLocation.h"
 #include "../Source/TapTempo.h"
+#include "../Source/MidiNotes.h"
 #include <iostream>
 #include <stdexcept>
 void check(bool value,const char* message) { if(!value) throw std::runtime_error(message); }
@@ -54,6 +55,84 @@ void captureBeforeMute() {
         if(!found) juce::Thread::sleep(5);
     }
     check(found,"Silencing happened before the chord analysis tap");
+}
+void captureMidiChords() {
+    MidiNotes notes;
+    notes.observe(juce::MidiMessage::noteOn(1,60,0.8f));
+    notes.observe(juce::MidiMessage::noteOn(2,64,0.8f));
+    notes.observe(juce::MidiMessage::noteOn(1,67,0.8f));
+    check(music::midiChord(notes.pitches())=="C","Chord notes on multiple channels were not combined");
+    notes.observe(juce::MidiMessage::controllerEvent(1,64,127));
+    notes.observe(juce::MidiMessage::noteOff(1,60));
+    notes.observe(juce::MidiMessage::noteOff(1,67));
+    check(music::midiChord(notes.pitches())=="C","Sustained notes were released too early");
+    notes.observe(juce::MidiMessage::controllerEvent(1,64,0));
+    check(notes.pitches()==(4u<<12 | 1u<<4),"Pedal release must clear sustained notes on its own channel");
+    notes.observe(juce::MidiMessage::controllerEvent(2,120,0));
+    check(notes.pitches()==0,"All sound off left stuck chord notes");
+
+    struct Transport final : juce::AudioPlayHead {
+        PositionInfo info;
+        juce::Optional<PositionInfo> getPosition() const override { return info; }
+    } transport;
+    transport.info.setIsPlaying(true);
+    transport.info.setBpm(120);
+    transport.info.setTimeSignature(juce::AudioPlayHead::TimeSignature{3,4});
+    transport.info.setBarCount(2);
+    transport.info.setPpqPositionOfLastBarStart(6);
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    check(processor->acceptsMidi() && processor->producesMidi(),"Tracer must expose MIDI input and output");
+    processor->setPlayHead(&transport);
+    processor->prepareToPlay(48000,512);
+    juce::AudioBuffer<float> audio(2,512);
+    juce::MidiBuffer midi;
+    for(int sample=0;sample<48000;sample+=512) {
+        const int count=std::min(512,48000-sample);
+        audio.setSize(2,count,false,false,true);
+        audio.clear();
+        midi.clear();
+        const auto add=[&](int position,const juce::MidiMessage& message) {
+            if(position>=sample && position<sample+count) midi.addEvent(message,position-sample);
+        };
+        for(int note:{52,55,60}) {
+            add(10,juce::MidiMessage::noteOn(1,note,0.8f));
+            add(1000,juce::MidiMessage::noteOff(1,note));
+        }
+        add(500,juce::MidiMessage::controllerEvent(1,64,127));
+        add(24000,juce::MidiMessage::controllerEvent(1,64,0));
+        for(int note:{50,53,57,60}) {
+            add(24010,juce::MidiMessage::noteOn(1,note,0.8f));
+            add(44000,juce::MidiMessage::noteOff(1,note));
+        }
+        transport.info.setTimeInSeconds(3.+sample/48000.);
+        transport.info.setPpqPosition(6.+sample/24000.);
+        const juce::MidiBuffer before=midi;
+        processor->processBlock(audio,midi);
+        check(midi.getNumEvents()==before.getNumEvents(),"Analysis changed the MIDI event count");
+        auto expected=before.begin();
+        for(const auto event:midi) {
+            const auto prior=*expected++;
+            check(event.samplePosition==prior.samplePosition && event.numBytes==prior.numBytes
+                && std::equal(event.data,event.data+event.numBytes,prior.data),"Analysis modified the MIDI stream");
+        }
+        if(sample%4096==0) juce::Thread::sleep(3);
+    }
+    transport.info.setIsPlaying(false);
+    audio.clear(); midi.clear();
+    processor->processBlock(audio,midi);
+    bool found=false;
+    for(int retry=0;retry<200 && !found;++retry) {
+        juce::MemoryBlock state; processor->getStateInformation(state);
+        const auto xml=juce::AudioProcessor::getXmlFromBinary(state.getData(),static_cast<int>(state.getSize()));
+        const auto sheet=juce::ValueTree::fromXml(*xml).getChildWithName("LeadSheet");
+        for(const auto& bar:sheet)
+            if(bar.hasType("Bar") && bar.getProperty("chord0").toString()=="C/E"
+                && bar.getProperty("chord1").toString()=="Dm7") found=true;
+        if(!found) juce::Thread::sleep(5);
+    }
+    check(found,"MIDI chords did not follow the host grid in the default timing mode");
+    processor->setPlayHead(nullptr);
+    processor->releaseResources();
 }
 void modelPaths() {
     const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("tracer-model-paths-"+juce::Uuid().toString());
@@ -154,7 +233,7 @@ void recordedTimeline() {
     check(restored.snapshot()[0].bpm==24. && slowPosition && slowPosition->bpm==24.,"Session recall clamped a slow tempo");
 }
 int main() try {
-    juce::ScopedJuceInitialiser_GUI init; tapCaptureIntegration(); recordedTimeline(); modelPaths(); silentOutput(); captureBeforeMute();
+    juce::ScopedJuceInitialiser_GUI init; tapCaptureIntegration(); recordedTimeline(); modelPaths(); silentOutput(); captureBeforeMute(); captureMidiChords();
     TraceDocument document; music::Grid grid; grid.bpm=112; grid.numerator=4;
     for(int bar=0;bar<6;++bar) {
         grid.quarter=bar*4.; document.touch(grid,bar*2.);

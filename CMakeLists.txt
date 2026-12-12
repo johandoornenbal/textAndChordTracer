@@ -50,7 +50,7 @@ endif()
 juce_add_plugin(TextAndChordTracer
   COMPANY_NAME "Doornenbal Audio" BUNDLE_ID "nl.doornenbal.textandchordtracer"
   PLUGIN_MANUFACTURER_CODE Jdau PLUGIN_CODE Tct1 PRODUCT_NAME "Text and Chord Tracer"
-  FORMATS VST3 IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE IS_MIDI_EFFECT FALSE
+  FORMATS VST3 IS_SYNTH FALSE NEEDS_MIDI_INPUT TRUE NEEDS_MIDI_OUTPUT TRUE IS_MIDI_EFFECT FALSE
   EDITOR_WANTS_KEYBOARD_FOCUS TRUE COPY_PLUGIN_AFTER_BUILD FALSE VST3_CATEGORIES Fx Tools)
 juce_generate_juce_header(TextAndChordTracer)
 target_sources(TextAndChordTracer PRIVATE Source/Plugin.cpp Source/TraceWorker.cpp Source/SpeechEngine.cpp)

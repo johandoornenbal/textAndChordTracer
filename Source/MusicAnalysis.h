@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cstdint>
 #include <complex>
 #include <string>
 #include <cmath>
@@ -8,6 +9,7 @@ namespace music {
 constexpr double pi=3.14159265358979323846;
 constexpr int fftSize=4096,analysisRate=12000;
 struct Chord { std::string name; float confidence=0; };
+std::string midiChord(std::uint16_t pitches);
 class ChordDetector {
 public:
     Chord analyse(const std::array<float,fftSize>& left,const std::array<float,fftSize>& right);

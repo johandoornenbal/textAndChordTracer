@@ -21,10 +21,11 @@ private:
 };
 struct AudioCapture {
     std::array<float,512> left{},right{},vocal{};
+    std::array<std::uint16_t,512> pitches{};
     int count=0,mode=0,language=0;
     double rate=48000,seconds=0,hint=120;
     music::Grid host;
-    bool playing=false;
+    bool playing=false,midi=false;
     unsigned generation=0,hintRevision=0;
 };
 struct SpeechStamp { int sample=0; double seconds=0; music::Grid grid; };
@@ -50,7 +51,7 @@ public:
     std::atomic<unsigned> generation{1},dropped{0},focusRevision{0};
     std::atomic<double> detectedBpm{0};
     std::atomic<int> detectedNumerator{0},currentBar{0};
-    std::atomic<bool> usingHost{false};
+    std::atomic<bool> usingHost{false},usingMidi{false};
     std::atomic<bool> finishRequested{false};
     std::atomic<bool> modelReady{false},speechBusy{false},capturing{false};
 private:

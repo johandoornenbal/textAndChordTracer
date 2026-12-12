@@ -1,5 +1,43 @@
 #include "MusicAnalysis.h"
 namespace music {
+namespace {
+constexpr const char* roots[]{"C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"};
+struct Shape { const char* suffix; std::array<int,4> intervals; int count; };
+constexpr Shape shapes[]{
+    {"",{0,4,7,0},3},{"m",{0,3,7,0},3},{"7",{0,4,7,10},4},{"maj7",{0,4,7,11},4},
+    {"m7",{0,3,7,10},4},{"sus2",{0,2,7,0},3},{"sus4",{0,5,7,0},3},{"dim",{0,3,6,0},3},{"aug",{0,4,8,0},3}
+};
+}
+
+std::string midiChord(std::uint16_t pitches) {
+    constexpr Shape extra[]{
+        {"dim7",{0,3,6,9},4},{"m7b5",{0,3,6,10},4},{"mMaj7",{0,3,7,11},4},
+        {"6",{0,4,7,9},4},{"m6",{0,3,7,9},4},{"add9",{0,2,4,7},4}
+    };
+    const int bass=pitches>>12;
+    const unsigned notes=pitches&0xfffu;
+    if(notes==0 || bass>=12) return {};
+    for(int offset=0;offset<12;++offset) {
+        const int root=(bass+offset)%12;
+        const auto match=[&](const auto& candidates) -> const char* {
+            for(const auto& shape:candidates) {
+                unsigned pattern=0;
+                for(int n=0;n<shape.count;++n) pattern|=1u<<((root+shape.intervals[static_cast<size_t>(n)])%12);
+                if(pattern==notes) return shape.suffix;
+            }
+            return nullptr;
+        };
+        auto* suffix=match(shapes);
+        if(!suffix) suffix=match(extra);
+        if(suffix) {
+            std::string name=std::string(roots[root])+suffix;
+            if(root!=bass) { name+='/'; name+=roots[bass]; }
+            return name;
+        }
+    }
+    return {};
+}
+
 Chord ChordDetector::analyse(const std::array<float,fftSize>& left,const std::array<float,fftSize>& right) {
     power.fill(0);
     double energy=0;
@@ -46,9 +84,6 @@ Chord ChordDetector::analyse(const std::array<float,fftSize>& left,const std::ar
     double norm=0; for(auto& value:chroma) { value=std::sqrt(value); norm+=value*value; }
     if(norm<1.e-12) return {};
     for(auto& value:chroma) value/=std::sqrt(norm);
-    struct Shape { const char* suffix; std::array<int,4> intervals; int count; };
-    static const Shape shapes[]{ {"",{0,4,7,0},3},{"m",{0,3,7,0},3},{"7",{0,4,7,10},4},{"maj7",{0,4,7,11},4},{"m7",{0,3,7,10},4},{"sus2",{0,2,7,0},3},{"sus4",{0,5,7,0},3},{"dim",{0,3,6,0},3},{"aug",{0,4,8,0},3} };
-    static const char* roots[]{"C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"};
     double best=0,second=0; Chord result;
     for(int root=0;root<12;++root) for(const auto& shape:shapes) {
         double score=0; for(int n=0;n<shape.count;++n) score+=chroma[static_cast<size_t>((root+shape.intervals[static_cast<size_t>(n)])%12)];

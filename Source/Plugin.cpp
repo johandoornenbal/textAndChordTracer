@@ -1,5 +1,6 @@
 #include <JuceHeader.h>
 #include "TraceWorker.h"
+#include "MidiNotes.h"
 #include "DocumentExport.h"
 #include "ModelLocation.h"
 #include "TapTempo.h"
@@ -34,9 +35,10 @@ public:
     }
     void prepareToPlay(double sampleRate,int maximumBlockSize) override { rate=sampleRate; fallbackSeconds=0; tapGate.resetTransport(); callbackTimeout=juce::jmax(.5,2.*maximumBlockSize/sampleRate); }
     void releaseResources() override { stopCapture(); }
-    void stopCapture() { worker.finishRequested=true; }
-    template<class T> void capture(juce::AudioBuffer<T>& buffer) {
-        lastCallback.store(juce::Time::getMillisecondCounter(),std::memory_order_relaxed);
+    void stopCapture() { resetMidi=true; worker.finishRequested=true; }
+    template<class T> void capture(juce::AudioBuffer<T>& buffer,const juce::MidiBuffer& midi) {
+        const auto now=juce::Time::getMillisecondCounter();
+        const auto idle=(now-lastCallback.exchange(now,std::memory_order_relaxed))*.001>callbackTimeout;
         auto main=getBusBuffer(buffer,true,0); const bool vocalEnabled=getBus(true,1)->isEnabled(); auto vocal=getBusBuffer(buffer,true,1);
         music::Grid grid; grid.bpm=bpm->load(); grid.numerator=juce::roundToInt(numerator->load()); grid.denominator=beatUnit(juce::roundToInt(denominator->load()));
         bool playing=true,hostClock=false; double seconds=fallbackSeconds;
@@ -49,17 +51,47 @@ public:
             if(auto start=position->getPpqPositionOfLastBarStart()) if(auto bar=position->getBarCount()) { grid.originQuarter=*start; grid.originBar=*bar; }
         }
         const int timing=juce::roundToInt(mode->load());
-        if(timing!=2) { grid.numerator=juce::roundToInt(numerator->load()); grid.denominator=beatUnit(juce::roundToInt(denominator->load())); }
         transportSequence.fetch_add(1,std::memory_order_acq_rel);
         transportSeconds.store(seconds,std::memory_order_relaxed); transportMillis.store(juce::Time::getMillisecondCounterHiRes(),std::memory_order_relaxed);
         transportPlaying.store(playing,std::memory_order_relaxed); transportValid.store(hostClock,std::memory_order_relaxed);
         transportSequence.fetch_add(1,std::memory_order_release);
         playing=tapGate.permit(playing,seconds,main.getNumSamples()/rate) && enabled->load()>.5f;
+        const auto generation=worker.generation.load();
+        if(resetMidi.exchange(false) || idle || !playing || generation!=midiGeneration
+            || std::abs(seconds-fallbackSeconds)>.02) {
+            midiNotes={}; soundingPitches=0; midiCapture=false; midiGeneration=generation;
+        }
+        auto event=midi.begin();
         // Copy analysis inputs first; output is silenced only after capture completes.
         for(int offset=0;offset<main.getNumSamples();offset+=512) {
             AudioCapture packet; packet.count=juce::jmin(512,main.getNumSamples()-offset); packet.rate=rate;
-            packet.playing=playing; packet.generation=worker.generation.load(); packet.mode=timing; packet.hint=bpm->load();
+            packet.playing=playing; packet.generation=generation; packet.mode=timing; packet.hint=bpm->load();
             packet.language=juce::roundToInt(language->load()); packet.hintRevision=hintRevision.load(); packet.seconds=seconds+offset/rate; packet.host=grid; packet.host.quarter+=offset/rate*grid.bpm/60;
+            if(playing) {
+                int cursor=0;
+                while(event!=midi.end() && (*event).samplePosition<offset+packet.count) {
+                    const int at=(*event).samplePosition;
+                    const int sample=std::max(0,at-offset);
+                    std::fill(packet.pitches.begin()+cursor,packet.pitches.begin()+sample,soundingPitches);
+                    do {
+                        const auto metadata=*event++;
+                        if(metadata.numBytes<=3 && metadata.numBytes>0)
+                            midiCapture=midiNotes.observe(metadata.getMessage()) || midiCapture;
+                    } while(event!=midi.end() && (*event).samplePosition==at);
+                    soundingPitches=midiNotes.pitches();
+                    cursor=sample;
+                }
+                std::fill(packet.pitches.begin()+cursor,packet.pitches.begin()+packet.count,soundingPitches);
+            }
+            packet.midi=playing && midiCapture;
+            if(packet.midi && timing==0) {
+                packet.mode=packet.host.fromHost?2:1;
+                packet.hint=packet.host.bpm;
+            }
+            if(packet.mode!=2) {
+                packet.host.numerator=juce::roundToInt(numerator->load());
+                packet.host.denominator=beatUnit(juce::roundToInt(denominator->load()));
+            }
             if(playing) for(int i=0;i<packet.count;++i) {
                 auto index=static_cast<size_t>(i); auto l=main.getSample(0,offset+i),r=main.getSample(1,offset+i);
                 packet.left[index]=static_cast<float>(l); packet.right[index]=static_cast<float>(r);
@@ -70,13 +102,13 @@ public:
         fallbackSeconds=seconds+main.getNumSamples()/rate;
         auto output=getBusBuffer(buffer,false,0); output.clear(); // Mute every output, preserving read-only sidechain inputs.
     }
-    void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer&) override { capture(b); }
-    void processBlock(juce::AudioBuffer<double>& b,juce::MidiBuffer&) override { capture(b); }
+    void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& midi) override { capture(b,midi); }
+    void processBlock(juce::AudioBuffer<double>& b,juce::MidiBuffer& midi) override { capture(b,midi); }
     void processBlockBypassed(juce::AudioBuffer<float>& b,juce::MidiBuffer&) override { stopCapture(); auto output=getBusBuffer(b,false,0); output.clear(); }
     void processBlockBypassed(juce::AudioBuffer<double>& b,juce::MidiBuffer&) override { stopCapture(); auto output=getBusBuffer(b,false,0); output.clear(); }
     bool supportsDoublePrecisionProcessing() const override { return true; }
     const juce::String getName() const override { return "Text and Chord Tracer"; }
-    bool acceptsMidi() const override { return false; } bool producesMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; } bool producesMidi() const override { return true; }
     double getTailLengthSeconds() const override { return 0; }
     int getNumPrograms() override { return 1; } int getCurrentProgram() override { return 0; }
     void setCurrentProgram(int) override {} const juce::String getProgramName(int) override { return {}; }
@@ -169,6 +201,11 @@ private:
     std::atomic<float>* numerator=nullptr; std::atomic<float>* denominator=nullptr; std::atomic<float>* language=nullptr;
     double rate=48000,fallbackSeconds=0,callbackTimeout=.5; unsigned lastRevision=0;
     std::atomic<juce::uint32> lastCallback{0};
+    std::atomic<bool> resetMidi{true};
+    MidiNotes midiNotes;
+    bool midiCapture=false;
+    unsigned midiGeneration=0;
+    std::uint16_t soundingPitches=0;
     std::atomic<unsigned> hintRevision{0};
     juce::String lastModelAttempt; int loadedLanguage=-1;
     std::atomic<unsigned> transportSequence{0};
@@ -294,7 +331,7 @@ public:
             }
         }
         const auto bpm=processor.worker.detectedBpm.load();
-        timingStatus.setText((processor.worker.capturing.load()?"TRACING":"READY")+juce::String("   /   ")+(timing.getSelectedId()==3 && processor.worker.usingHost.load()?"DAW grid":bpm>0?"~"+juce::String(bpm,1)+" BPM":"Listening for a steady pulse")+"   /   Bar grid is provisional",juce::dontSendNotification);
+        timingStatus.setText((processor.worker.capturing.load()?"TRACING":"READY")+juce::String("   /   ")+(processor.worker.usingHost.load()?"DAW grid":bpm>0?"~"+juce::String(bpm,1)+" BPM":"Listening for a steady pulse")+"   /   Bar grid is provisional",juce::dontSendNotification);
         const bool tapping=processor.tapGate.isTapping(),waiting=processor.tapGate.isWaiting();
         trace.setButtonText(tapping || waiting?"Cancel tap":"Trace playback");
         otherTap.setEnabled(tapping); useTap.setEnabled(tapping);
@@ -309,6 +346,7 @@ public:
             message="Speech model missing. Run scripts/download-model.sh "+juce::String(languageChoice.getSelectedId()==2?"base":"base.en")+". Folder: "+modelLocation::directory().getFullPathName();
         else if(processor.worker.modelReady.load()) message+=" | "+juce::File(processor.modelPath).getFileName();
         if(processor.worker.dropped.load()>0) message+=" | Capture backlog: some audio skipped";
+        if(processor.worker.usingMidi.load()) message="MIDI chords  |  "+message;
         status.setText(message,juce::dontSendNotification);
         exportWord.setEnabled(!processor.worker.capturing.load() && !processor.worker.pending() && haveBars);
     }

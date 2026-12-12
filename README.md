@@ -50,7 +50,7 @@ hint: timing can continue following the performance after replay begins.
 ## Capturing lyrics and chords
 
 1. Insert **Text and Chord Tracer** on the stereo full mix or an analysis bus and
-   choose a timing mode. Its input is captured for analysis, then all output is silenced.
+   choose a timing mode. Its input is captured for analysis, then the audio output is silenced.
 2. For better words, enable the plugin's optional **Clean vocal** stereo input in
    the host and route an isolated vocal to it. Music still comes from the main
    input for chord analysis. Without that bus, words are attempted from the mix.
@@ -68,6 +68,20 @@ hint: timing can continue following the performance after replay begins.
 5. **New take** clears the notebook. Use it to transcribe a new pass. Existing
    lyric bars and manual corrections are protected from duplicate text on
    replay; chord guesses can update unless manually edited.
+
+### MIDI tracks
+
+In REAPER, place **Text and Chord Tracer** before the instrument in the track's
+FX chain. With **Trace playback** enabled, play the MIDI item. Incoming notes
+automatically take over chord detection for that playback pass and are passed
+on to the instrument. A pass without MIDI notes uses audio chord detection.
+
+MIDI names are based on the notes sounding together, including sustain when the
+host supplies the pedal events. The chord held longest on each beat is shown.
+Common inversions are shown as slash chords, such as **C/E**. In the default
+**Detect** mode, MIDI uses the DAW's beat grid when available. Choose
+**Hint + follow** if you want to use your own tempo or tapped grid. Play the
+passage you want to capture so the host sends its notes to the plugin.
 
 Words arrive in chunks, usually after about eight seconds plus recognition time;
 this is not zero-latency karaoke. Two-second context overlap helps chunk edges.

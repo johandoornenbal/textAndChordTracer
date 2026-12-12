@@ -47,6 +47,20 @@ void TraceWorker::run() {
     std::string previousChord;
     bool wasPlaying=false,heardAudio=false;
     double previousEnergy=0;
+    music::Grid midiBeatGrid;
+    double midiBeatSeconds=0;
+    bool midiBeatOpen=false;
+    std::map<std::string,int> midiVotes;
+    std::uint16_t lastPitches=0;
+    int* midiVote=nullptr;
+    auto flushMidi=[&] {
+        if(!midiBeatOpen) return;
+        const auto best=std::max_element(midiVotes.begin(),midiVotes.end(),
+            [](const auto& a,const auto& b) { return a.second<b.second; });
+        document.chord(midiBeatGrid,midiBeatSeconds,
+            best==midiVotes.end()?juce::String{}:juce::String(best->first),activeGeneration);
+        midiBeatOpen=false; midiVotes.clear(); midiVote=nullptr; lastPitches=0;
+    };
     auto flush=[&](bool retain) {
         if(speech->count>speech->skip && speech->count>=16000) {
             speech->generation=activeGeneration; speech->pass=pass;
@@ -64,23 +78,25 @@ void TraceWorker::run() {
     };
     while(!threadShouldExit()) {
         if(!audio.pop(*packet)) {
-            if(finishRequested.exchange(false)) { if(wasPlaying) flush(false); wasPlaying=false; capturing=false; }
+            if(finishRequested.exchange(false)) { if(wasPlaying) { flush(false); flushMidi(); } wasPlaying=false; capturing=false; usingMidi=false; }
             wait(5); continue;
         }
         capturing=packet->playing;
+        usingMidi=packet->midi;
         usingHost=packet->mode==2 && packet->host.fromHost;
         if(packet->mode==2 && !packet->host.fromHost) { packet->mode=1; packet->hint=packet->host.bpm; }
         if(packet->generation!=generation.load()) continue;
         if(packet->generation!=activeGeneration) {
+            midiBeatOpen=false; midiVotes.clear(); midiVote=nullptr; lastPitches=0;
             activeGeneration=packet->generation; speech->count=speech->skip=speech->stampCount=0;
             quarter=0; bpm=packet->hint; lastEnd=-1; filled=hop=stable=energySamples=0; energy=0; previousChord.clear(); tempo.reset();
             analysisPhase=speechPhase=filterL=filterR=filterV=0; grid={}; heardAudio=false; previousEnergy=0;
         }
-        if(!packet->playing) { if(wasPlaying) flush(false); wasPlaying=false; continue; }
+        if(!packet->playing) { if(wasPlaying) { flush(false); flushMidi(); } wasPlaying=false; continue; }
         if(lastLanguage!=packet->language) { if(lastLanguage>=0) flush(false); speech->language=packet->language; lastLanguage=packet->language; }
         const bool seek=lastEnd>=0 && std::abs(packet->seconds-lastEnd)>.02;
         const bool restarted=!wasPlaying || seek;
-        if(seek) { flush(false); filled=hop=stable=energySamples=0; energy=previousEnergy=0; previousChord.clear(); tempo.reset(); analysisPhase=speechPhase=filterL=filterR=filterV=0; }
+        if(seek) { flush(false); flushMidi(); filled=hop=stable=energySamples=0; energy=previousEnergy=0; previousChord.clear(); tempo.reset(); analysisPhase=speechPhase=filterL=filterR=filterV=0; }
         if(restarted) { ++pass; speech->count=speech->skip=speech->stampCount=0; }
         wasPlaying=true;
         const auto known=document.positionAt(packet->seconds);
@@ -109,6 +125,8 @@ void TraceWorker::run() {
             if(packet->mode==1 && (std::abs(packet->hint-lastHint)>.1 || packet->hintRevision!=lastHintRevision || lastMode!=1)) { bpm=packet->hint; grid.bpm=bpm; }
             lastHint=packet->hint; lastHintRevision=packet->hintRevision; lastMode=packet->mode;
         }
+        if(packet->midi) heardAudio=true;
+        else flushMidi();
         if(!heardAudio && packet->mode!=2) {
             double level=0; for(int i=0;i<packet->count;++i) level+=packet->left[static_cast<size_t>(i)]*packet->left[static_cast<size_t>(i)]+packet->right[static_cast<size_t>(i)]*packet->right[static_cast<size_t>(i)]+packet->vocal[static_cast<size_t>(i)]*packet->vocal[static_cast<size_t>(i)];
             if(level/juce::jmax(1,packet->count)<1.e-7) { lastEnd=packet->seconds+packet->count/packet->rate; continue; }
@@ -119,6 +137,20 @@ void TraceWorker::run() {
         auto finite=[](float value) { return std::isfinite(value)?value:0.f; };
         for(int i=0;i<packet->count;++i) {
             const double seconds=packet->seconds+i/packet->rate;
+            if(packet->midi) {
+                if(!midiBeatOpen || music::barNumber(grid)!=music::barNumber(midiBeatGrid)
+                    || music::beatNumber(grid)!=music::beatNumber(midiBeatGrid)) {
+                    flushMidi();
+                    midiBeatOpen=true; midiBeatGrid=grid; midiBeatSeconds=seconds;
+                }
+                const auto pitches=packet->pitches[static_cast<size_t>(i)];
+                if(pitches!=lastPitches) {
+                    const auto name=music::midiChord(pitches);
+                    midiVote=name.empty()?nullptr:&midiVotes[name];
+                    lastPitches=pitches;
+                }
+                if(midiVote) ++*midiVote;
+            }
             filterL+=coefficient*(finite(packet->left[static_cast<size_t>(i)])-filterL);
             filterR+=coefficient*(finite(packet->right[static_cast<size_t>(i)])-filterR);
             filterV+=coefficient*(finite(packet->vocal[static_cast<size_t>(i)])-filterV);
@@ -144,10 +176,12 @@ void TraceWorker::run() {
                     previousEnergy=currentEnergy; energy=0; energySamples=0;
                 }
                 if(filled==music::fftSize) {
-                    auto chord=detector.analyse(left,right);
-                    if(chord.name==previousChord && !chord.name.empty()) ++stable; else { previousChord=chord.name; stable=1; }
-                    auto centre=grid; centre.quarter-=music::fftSize*.5/music::analysisRate*grid.bpm/60.;
-                    if(stable>=2 && centre.quarter>=0) document.chord(centre,seconds-music::fftSize*.5/music::analysisRate,juce::String(chord.name),activeGeneration);
+                    if(!packet->midi) {
+                        auto chord=detector.analyse(left,right);
+                        if(chord.name==previousChord && !chord.name.empty()) ++stable; else { previousChord=chord.name; stable=1; }
+                        auto centre=grid; centre.quarter-=music::fftSize*.5/music::analysisRate*grid.bpm/60.;
+                        if(stable>=2 && centre.quarter>=0) document.chord(centre,seconds-music::fftSize*.5/music::analysisRate,juce::String(chord.name),activeGeneration);
+                    }
                     std::move(left.begin()+1024,left.end(),left.begin()); std::move(right.begin()+1024,right.end(),right.begin()); filled=music::fftSize-1024;
                     if(++hop%12==0 && packet->mode!=2 && !mappedTiming) {
                         const double candidate=tempo.estimate(packet->mode==1?packet->hint:bpm);
