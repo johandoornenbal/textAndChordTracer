@@ -126,6 +126,10 @@ Choose **English** or **Dutch** and use **Speech model...** to select a local re
 
 ### Cohere Transcribe on Apple Silicon
 
+The model download requires Hugging Face access. Sign in on the [Cohere model page](https://huggingface.co/CohereLabs/cohere-transcribe-03-2026), review the terms and request access. Once approved, create a [read token](https://huggingface.co/settings/tokens) on that account. The installer uses an existing Hugging Face login or HF_TOKEN if available. Otherwise paste your token at the hidden Terminal prompt. The prompt does not save it. No token is needed for offline transcription.
+
+If installation stopped with a 401 or 403, complete these steps and rerun only `bash scripts/install-cohere-mac.sh`. You can reuse the existing plugin build.
+
 Close REAPER. From this checkout, install the plugin and the optional local engine with Python 3.11 or newer, Git and an MLX-compatible version of macOS. Set `PYTHON` to the native arm64 Python executable if needed.
 
 ```sh

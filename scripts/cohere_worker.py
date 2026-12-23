@@ -37,6 +37,34 @@ def serve(model, source, output):
         send(transcribe(model, audio, language.decode()))
 
 
+def download(directory):
+    from getpass import getpass
+    from huggingface_hub import get_token, get_hf_file_metadata, hf_hub_url, snapshot_download
+    from huggingface_hub.errors import GatedRepoError, HfHubHTTPError
+
+    help_text = (
+        f"Sign in at https://huggingface.co/{MODEL} and request or accept access.\n"
+        "Once approved, create a read token at https://huggingface.co/settings/tokens "
+        "using that same account."
+    )
+    token = get_token()
+    if not token and sys.stdin.isatty():
+        print(help_text, file=sys.stderr)
+        token = getpass("Hugging Face read token (hidden, used once): ").strip()
+    if not token:
+        raise SystemExit(help_text + "\nRun the installer in Terminal or supply HF_TOKEN.")
+    try:
+        # Check a gated file before starting parallel downloads.
+        get_hf_file_metadata(hf_hub_url(MODEL, "config.json"), token=token)
+        snapshot_download(MODEL, local_dir=directory, token=token,
+                          ignore_patterns=["assets/*", "*.png", "*.jpg", "*.md"])
+    except HfHubHTTPError as exc:
+        if isinstance(exc, GatedRepoError) or getattr(exc.response, "status_code", None) in (401, 403):
+            raise SystemExit("Hugging Face denied model access.\n" + help_text +
+                             "\nCheck HF_TOKEN or refresh your saved login with hf auth login.") from None
+        raise
+
+
 def main():
     # Keep library progress and native diagnostics out of the protocol.
     output = os.fdopen(os.dup(1), "wb")
@@ -48,8 +76,7 @@ def main():
     from mlx_audio.stt import load
     directory = Path(__file__).resolve().parent / "cohere-transcribe-03-2026"
     if install:
-        from huggingface_hub import snapshot_download
-        snapshot_download(MODEL, local_dir=directory)
+        download(directory)
     if not (directory / "config.json").is_file():
         raise FileNotFoundError("Run scripts/install-cohere-mac.sh first")
     model = load(str(directory))
