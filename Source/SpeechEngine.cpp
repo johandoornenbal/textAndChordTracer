@@ -1,4 +1,17 @@
 #include "SpeechEngine.h"
+#include "CohereClient.h"
+#include "ModelLocation.h"
+
+SpeechEngine::SpeechEngine()=default;
+bool SpeechEngine::ready() const { return context || (cohere && cohere->running()); }
+bool SpeechEngine::loadCohere(const std::atomic<bool>& cancelled) {
+    if(cohere && cohere->running()) return true;
+    load({});
+    auto dir=modelLocation::directory().getSiblingFile("cohere");
+    cohere=std::make_unique<CohereClient>();
+    return cohere->start(dir.getChildFile("venv/bin/python3"),dir.getChildFile("cohere_worker.py"),cancelled);
+}
+
 #if TRACER_WITH_WHISPER
 #include <whisper.h>
 #endif
@@ -8,9 +21,10 @@ SpeechEngine::~SpeechEngine() {
 #endif
 }
 bool SpeechEngine::load(const juce::String& path) {
+    cohere.reset();
 #if TRACER_WITH_WHISPER
     if(context) { whisper_free(static_cast<whisper_context*>(context)); context=nullptr; }
-    if(!juce::File(path).existsAsFile()) return false;
+    if(path.isEmpty() || !juce::File(path).existsAsFile()) return false;
     auto params=whisper_context_default_params();
     context=whisper_init_from_file_with_params(path.toRawUTF8(),params);
     return context!=nullptr;
@@ -20,6 +34,19 @@ bool SpeechEngine::load(const juce::String& path) {
 }
 std::vector<RecognisedWord> SpeechEngine::transcribe(const float* samples,int count,std::atomic<bool>& cancelled,const juce::String& language) {
     std::vector<RecognisedWord> words;
+    if(cohere) {
+        if(!supportsLanguage(language) || count<16000 || cancelled) return words;
+        auto response=cohere->recognise(samples,count,language,cancelled);
+        if(auto* segments=response.getArray()) for(const auto& segment:*segments) {
+            double start=segment["start"], end=segment["end"];
+            if(!(start>=0 && end>start && end<=count/16000.+.01)) continue;
+            auto tokens=juce::StringArray::fromTokens(segment["text"].toString()," \t\r\n","");
+            tokens.removeEmptyStrings();
+            for(int i=0;i<tokens.size();++i)
+                words.push_back({start+(end-start)*(i+.5)/tokens.size(),tokens[i]});
+        }
+        return words;
+    }
 #if TRACER_WITH_WHISPER
     if(!context || !supportsLanguage(language) || count<16000) return words;
     auto* ctx=static_cast<whisper_context*>(context);
@@ -46,6 +73,7 @@ std::vector<RecognisedWord> SpeechEngine::transcribe(const float* samples,int co
 }
 
 bool SpeechEngine::supportsLanguage(const juce::String& language) const {
+    if(cohere) return ready() && (language=="en" || language=="nl");
 #if TRACER_WITH_WHISPER
     return context && (language=="en" || whisper_is_multilingual(static_cast<whisper_context*>(context))!=0);
 #else

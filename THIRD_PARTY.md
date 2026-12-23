@@ -22,3 +22,8 @@
 
 No Airwindows DSP is used or changed. The tracer is an independent analysis tool,
 not an official JUCE, Whisper, Microsoft Word or Google Docs product.
+
+## Optional local Cohere engine
+
+- [MLX Audio](https://github.com/Blaizzy/mlx-audio/tree/6e451db9e3816ab96111404d11585641b97b0f5d/mlx_audio/stt/models/cohere_asr) is installed separately by the Mac helper installer.
+- [Cohere Transcribe](https://huggingface.co/CohereLabs/cohere-transcribe-03-2026) weights are downloaded separately. See the model card for its licence and usage terms.

@@ -115,7 +115,7 @@ public:
     void changeProgramName(int,const juce::String&) override {}
     bool hasEditor() const override { return true; } juce::AudioProcessorEditor* createEditor() override;
     void getStateInformation(juce::MemoryBlock& destination) override {
-        auto saved=state.copyState(); saved.setProperty("uiSize",uiSize,nullptr); saved.setProperty("title",title,nullptr); saved.setProperty("modelPath",modelPath,nullptr); saved.setProperty("englishModelPath",englishModelPath,nullptr); saved.setProperty("dutchModelPath",dutchModelPath,nullptr);
+        auto saved=state.copyState(); saved.setProperty("useCohere",useCohere,nullptr); saved.setProperty("uiSize",uiSize,nullptr); saved.setProperty("title",title,nullptr); saved.setProperty("modelPath",modelPath,nullptr); saved.setProperty("englishModelPath",englishModelPath,nullptr); saved.setProperty("dutchModelPath",dutchModelPath,nullptr);
         saved.addChild(worker.document.save(),-1,nullptr); if(auto xml=saved.createXml()) copyXmlToBinary(*xml,destination);
     }
     void setStateInformation(const void* data,int length) override {
@@ -129,6 +129,7 @@ public:
             bool hasLanguage=false; for(const auto& node:saved) if(node.getProperty("id").toString()=="language") hasLanguage=true;
             if(!hasLanguage) { juce::ValueTree value("PARAM"); value.setProperty("id","language",nullptr); value.setProperty("value",0.f,nullptr); saved.addChild(value,-1,nullptr); }
             state.replaceState(saved);
+            useCohere=bool(saved.getProperty("useCohere",false));
             loadedLanguage=-1; syncLanguage();
         }
     }
@@ -172,14 +173,23 @@ public:
         tapFeedback=guide.empty()?"Tempo hint set. Run playback while tapping to mark project bar positions":"Marked bar timing saved - replay to trace; manual corrections kept";
         ++hintRevision; tapGate.finish(); return true;
     }
+    bool useCohere=false;
+    void selectEngine(bool cohere) {
+        useCohere=cohere;
+        loadedLanguage=-1;
+        syncLanguage();
+        updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+    }
     void syncLanguage() {
         const int selected=juce::roundToInt(language->load()); if(selected==loadedLanguage) return;
         loadedLanguage=selected;
+        if(useCohere) { worker.requestModel(SpeechEngine::cohereId,selected); return; }
         modelPath=modelLocation::find(juce::File(selected==1?dutchModelPath:englishModelPath),selected==1).getFullPathName();
         lastModelAttempt.clear();
         if(juce::File(modelPath).existsAsFile()) chooseModel(juce::File(modelPath)); else worker.requestModel(modelPath,selected);
     }
     void chooseModel(const juce::File& file) {
+        useCohere=false;
         loadedLanguage=juce::roundToInt(language->load()); modelPath=file.getFullPathName();
         (loadedLanguage==1?dutchModelPath:englishModelPath)=modelPath;
         lastModelAttempt=modelLocation::signature(file); worker.requestModel(modelPath,loadedLanguage); updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true)); }
@@ -191,7 +201,7 @@ public:
 private:
     void timerCallback() override {
         syncLanguage();
-        if(!worker.modelReady.load() && !worker.speechBusy.load()) {
+        if(!useCohere && !worker.modelReady.load() && !worker.speechBusy.load()) {
             const auto file=modelLocation::find(juce::File(modelPath),juce::roundToInt(language->load())==1);
             if(file.existsAsFile() && modelLocation::signature(file)!=lastModelAttempt) chooseModel(file);
         }
@@ -258,7 +268,18 @@ public:
         trace.onClick=[this] { if(processor.tapGate.isTapping() || processor.tapGate.isWaiting()) processor.cancelTapping(); else if(!trace.getToggleState()) processor.worker.finishRequested=true; };
         traceAttachment=std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.state,"trace",trace);
         newTake.setButtonText("New take"); newTake.onClick=[this] { processor.worker.newTake(); };
-        model.setComponentID("speechModel"); model.setButtonText("Speech model..."); model.setTooltip("Choose a model from "+modelLocation::directory().getFullPathName()); model.onClick=[this] { selectModel(); };
+        model.setComponentID("speechModel"); model.setButtonText("Speech model..."); model.setTooltip("Select local Cohere Transcribe or Whisper"); model.onClick=[this] {
+            juce::PopupMenu menu;
+            menu.addItem(1,"Cohere Transcribe (local)",true,processor.useCohere);
+            menu.addItem(2,"Whisper (local)",true,!processor.useCohere);
+            menu.addItem(3,"Choose Whisper model...");
+            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&model),
+                [safe=juce::Component::SafePointer<TracerPanel>(this)](int result) {
+                    if(!safe || !result) return;
+                    if(result==3) safe->selectModel();
+                    else safe->processor.selectEngine(result==1);
+                });
+        };
         exportWord.setButtonText("Export Word / Docs..."); exportWord.setComponentID("export"); exportWord.onClick=[this] { exportDocument(); };
         exportWord.setTooltip("Choose Basic (chords/lyrics only) or Detailed (bar numbers/meter/tempo), then save a Word .docx. For Google Docs, upload the file to Drive and open it with Google Docs.");
         tap.setComponentID("tapTempo"); tap.setButtonText("Bar start");
@@ -342,7 +363,9 @@ public:
         } else if(waiting) timingStatus.setText("Bar timing set - restart playback to trace",juce::dontSendNotification);
         else if(processor.tapFeedback.isNotEmpty()) timingStatus.setText(processor.tapFeedback,juce::dontSendNotification);
         auto message=processor.worker.status();
-        if(!processor.worker.modelReady.load() && !juce::File(processor.modelPath).existsAsFile())
+        model.setButtonText(processor.useCohere?"Cohere Transcribe":"Speech model...");
+        if(processor.useCohere) message="Cohere | "+message;
+        else if(!processor.worker.modelReady.load() && !juce::File(processor.modelPath).existsAsFile())
             message="Speech model missing. Run scripts/download-model.sh "+juce::String(languageChoice.getSelectedId()==2?"base":"base.en")+". Folder: "+modelLocation::directory().getFullPathName();
         else if(processor.worker.modelReady.load()) message+=" | "+juce::File(processor.modelPath).getFileName();
         if(processor.worker.dropped.load()>0) message+=" | Capture backlog: some audio skipped";

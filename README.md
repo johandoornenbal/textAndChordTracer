@@ -85,7 +85,7 @@ passage you want to capture so the host sends its notes to the plugin.
 
 Words arrive in chunks, usually after about eight seconds plus recognition time;
 this is not zero-latency karaoke. Two-second context overlap helps chunk edges.
-Words are approximately distributed within Whisper's timestamped phrases, then
+Words are approximately distributed within the recogniser's timestamped segments, then
 placed using the captured moving grid. Word-to-chord placement is therefore an
 editable draft, not precise forced alignment. The final short tail is flushed at
 stop. Very short isolated fragments may not supply enough speech context.
@@ -122,12 +122,26 @@ position markers are retained per take (roughly an hour at 10 markers/second).
 
 ## Local transcription setup
 
-Lyrics use pinned **whisper.cpp v1.7.6**. No audio is uploaded and no account or API
-key is required. A multilingual model file is required; instrumental audio is not
-a substitute for a clean vocal. Whisper is a speech recogniser, so sustained
-singing, backing vocals, loud accompaniment and repeated phrases may yield missing
-or incorrect words. There is no built-in source separation or singer separation.
-Choose **English** (the default) or **Dutch** to guide transcription.
+Choose **English** or **Dutch** and use **Speech model...** to select a local recogniser. The choice is saved with the project. Older projects keep Whisper. Both engines use the existing vocal input and leave chord recognition, musical timing and export unchanged. Feed a clean vocal if possible. Singing, accompaniment and repeated phrases can cause recognition errors.
+
+### Cohere Transcribe on Apple Silicon
+
+Close REAPER. From this checkout, install the plugin and the optional local engine with Python 3.11 or newer, Git and an MLX-compatible version of macOS. Set `PYTHON` to the native arm64 Python executable if needed.
+
+```sh
+bash scripts/build-sign-install-mac.sh
+bash scripts/install-cohere-mac.sh
+```
+
+The second command creates an isolated Python environment under `~/Library/Application Support/Doornenbal Audio/TextAndChordTracer/cohere`, downloads the multilingual 2B model from Hugging Face and checks it loads. Allow several GB of storage and memory. Installation requires internet. During use the helper runs offline and receives 16 kHz mono audio over a private local socket. Each active Cohere instance loads its own model.
+
+In REAPER select **Speech model... → Cohere Transcribe (local)** and wait for the ready message before tracing. Click the same button to switch back to Whisper. If Cohere fails to load, rerun the helper installer and reselect it. There is no automatic cloud fallback.
+
+Cohere returns text for chunks of up to eight seconds. Word placement is estimated by distributing words across each returned segment. Review lyric placement near rests and chunk boundaries. For a fair comparison, save the first pass before using **New take** with the other engine.
+
+### Whisper
+
+The default engine uses **whisper.cpp v1.7.6**.
 
 The Mac installation script downloads **base.en**, the English-only model, by default and also installs or reuses multilingual **base** for Dutch. Switching language selects the corresponding saved model. Dutch requires a multilingual model; English-only models cannot transcribe Dutch. Both downloads are checksum verified.
 

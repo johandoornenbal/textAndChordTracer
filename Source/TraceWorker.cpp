@@ -11,8 +11,9 @@ void TraceWorker::SpeechThread::run() {
         if(owner.modelRequested.exchange(false)) {
             juce::String path; { const std::lock_guard<std::mutex> guard(owner.modelLock); path=owner.requestedModel; }
             owner.speechBusy=true; owner.setStatus("Loading local transcription model...");
-            const bool loaded=engine.load(path); const bool ready=loaded && engine.supportsLanguage(owner.requestedLanguage.load()==1?"nl":"en"); owner.modelReady=ready; owner.speechBusy=false;
-            owner.setStatus(ready?"Local lyrics ready - best results with a clean vocal input":loaded?"Dutch requires a multilingual model (ggml-base.bin); this model is English-only":"Model unavailable - choose a valid ggml Whisper model");
+            const bool cohere=path==SpeechEngine::cohereId;
+            const bool loaded=cohere?engine.loadCohere(owner.cancelled):engine.load(path); const bool ready=loaded && engine.supportsLanguage(owner.requestedLanguage.load()==1?"nl":"en"); owner.modelReady=ready; owner.speechBusy=false;
+            owner.setStatus(cohere && !ready?"Cohere unavailable - run scripts/install-cohere-mac.sh and reselect Cohere":ready?"Local lyrics ready - best results with a clean vocal input":loaded?"Dutch requires a multilingual model (ggml-base.bin); this model is English-only":"Model unavailable - choose a valid ggml Whisper model");
         }
         if(!owner.jobs.pop(*job)) { wait(15); continue; }
         if(job->generation!=owner.generation.load() || !engine.ready()) continue;
@@ -21,6 +22,12 @@ void TraceWorker::SpeechThread::run() {
         if(energy/juce::jmax(1,job->count-job->skip)<1.e-6) continue;
         owner.speechBusy=true; owner.setStatus("Transcribing locally - sung words may need correction");
         const auto words=engine.transcribe(job->samples.data(),job->count,owner.cancelled,job->language==1?"nl":"en");
+        if(!engine.ready()) {
+            owner.modelReady=false;
+            owner.speechBusy=false;
+            owner.setStatus("Cohere worker stopped - reselect Cohere to retry");
+            continue;
+        }
         if(job->generation==owner.generation.load()) {
             for(const auto& word:words) {
                 const int sample=juce::jlimit(0,job->count-1,static_cast<int>(word.seconds*16000));
