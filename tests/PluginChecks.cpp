@@ -295,6 +295,25 @@ int main() try {
     auto flowXml=juce::parseXML(flowing); auto* flowBody=flowXml->getChildByName("w:body");
     int lines=0; for(auto* child:flowBody->getChildIterator()) if(child->hasTagName("w:p") && child->getAllSubText().trim().isNotEmpty()) ++lines;
     check(lines==2 && flowing.contains("quiet") && flowing.contains("Am"),"Basic export did not join a phrase across bars");
+    {
+        LeadBar held=first;
+        held.chords={"C","C","","C"};
+        held.words={"One","two","three","four."};
+        held.lyrics="One two three four.";
+        LeadBar phrase=second;
+        phrase.lyricsEdited=true;
+        phrase.chords={"C","G","G","C"};
+        LeadBar expectedHeld=held, expectedPhrase=phrase;
+        expectedHeld.chords={"C","","",""};
+        expectedPhrase.chords={"","G","","C"};
+        const auto basic=documentExport::poem({held,phrase});
+        check(basic==documentExport::poem({expectedHeld,expectedPhrase})
+              && basic.contains(">C</w:t>") && basic.contains(">G  C</w:t>")
+              && basic.contains("two") && basic.contains("quiet night."),
+              "Basic export must retain words and only print chord changes across phrases");
+        check(documentExport::poem({held,phrase},true)==documentExport::poem({expectedHeld,expectedPhrase},true),
+              "Chord repeats affected lyrics-only output");
+    }
     const auto lyrics=documentExport::makeDocument({first,second},"Should not print",documentExport::Style::lyrics);
     check(!lyrics.contains("<w:tbl") && !lyrics.contains("Am") && !lyrics.contains("Should not print") && lyrics.contains("We walk through the") && lyrics.contains("quiet night."),"Lyrics-only export included chords or lost text");
     check(documentExport::writeDocx(file.getSiblingFile("lyrics-only.docx"),{first,second},"",documentExport::Style::lyrics),"Lyrics-only DOCX failed");

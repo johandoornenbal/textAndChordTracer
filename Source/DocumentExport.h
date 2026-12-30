@@ -53,15 +53,25 @@ inline juce::String poem(const std::vector<LeadBar>& bars,bool lyricsOnly=false)
         line.push_back(cell); width+=length; words+=count;
         if(cell.lyric.endsWithChar('.') || cell.lyric.endsWithChar('!') || cell.lyric.endsWithChar('?') || (words>=8 && cell.lyric.endsWithChar(','))) flush();
     };
+    // A held chord survives empty beats, bar boundaries and lyric line breaks.
+    juce::String activeChord;
     for(const auto& bar:bars) {
-        juce::StringArray chordNames; for(const auto& chord:bar.chords) if(chord.isNotEmpty()) chordNames.add(chord);
+        auto changes=bar.chords;
+        juce::StringArray chordNames;
+        if(!lyricsOnly) for(auto& chord:changes) {
+            chord=chord.trim();
+            if(chord.isEmpty()) continue;
+            if(chord==activeChord) { chord.clear(); continue; }
+            activeChord=chord;
+            chordNames.add(chord);
+        }
         if(bar.lyrics.isEmpty() && (lyricsOnly || chordNames.isEmpty())) { flush(); continue; }
         auto barWords=juce::StringArray::fromTokens(bar.lyrics," \t\n\r",""); barWords.removeEmptyStrings();
         if(words>=6 && words+barWords.size()>14) flush();
         std::vector<PoemCell> cells;
         if(lyricsOnly) cells.push_back({{},bar.lyrics});
         else if(bar.hasBeatLyrics()) {
-            for(size_t i=0;i<bar.words.size();++i) if(bar.words[i].isNotEmpty() || bar.chords[i].isNotEmpty()) cells.push_back({bar.chords[i],bar.words[i]});
+            for(size_t i=0;i<bar.words.size();++i) if(bar.words[i].isNotEmpty() || changes[i].isNotEmpty()) cells.push_back({changes[i],bar.words[i]});
         } else cells.push_back({chordNames.joinIntoString("  "),bar.lyrics});
         int phraseWidth=0; for(const auto& cell:cells) phraseWidth+=juce::jmax(cell.chord.length(),cell.lyric.length())+2;
         if(!line.empty() && phraseWidth<=70 && (width+phraseWidth>70 || words+barWords.size()>14)) flush();
